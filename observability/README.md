@@ -67,10 +67,30 @@ Being clear about the next blind spot is the job, not a disclaimer.
   This shipped as a bug. The alert windows were sized from the cron, so a
   ten-minute window was empty almost always, the expression returned no data
   instead of a result, and `KbUnreachableFromOutside` **could not fire at all**.
-  It looked exactly like an alert that had never needed to. The windows are six
-  hours now, which is two missed probes at the observed rate, and
+  It looked exactly like an alert that had never needed to. The windows were
+  widened to six hours, two missed probes at the rate observed in October, and
   `KbProbeStopped` was added as the dead man's switch, because every other
   probe alert goes quiet when the probe itself stops.
+
+  **Then it happened again, without anyone touching the code.** Re-measured on
+  2026-12-13 across the 60 most recent runs, the delivery gap had drifted:
+  median **8.5h**, maximum **25.8h**, minimum 4.0h, and **47 of 59 gaps over
+  six hours**. So the six-hour windows were broken too, in both directions at
+  once. `KbUnreachableFromOutside` was back to evaluating an empty window four
+  times in five, and `KbProbeStopped` would have fired during 80% of ordinary
+  quiet periods, which is the kind of alert somebody silences in a week and
+  takes the dead man's switch down with it.
+
+  The windows are 30 hours now, above the largest gap ever observed here, and
+  both rules were relabelled `ticket` rather than `page`. **The honest reading
+  is that the number was never the bug.** Both versions were derived from the
+  behaviour of a scheduler this project does not own, cannot measure ahead of
+  time, and which changes without notice. Sizing a window against GitHub's
+  free-tier scheduling is guessing at someone else's capacity planning. A probe
+  that must support a page needs a scheduler with a delivery guarantee, such as
+  Grafana Cloud Synthetic Monitoring or any cron on a machine that is always
+  on. That is a real piece of work and it is listed as not done, rather than
+  papered over with a third guess at the window.
 
   A side effect worth knowing: at a three-hour cadence the container is almost
   always asleep when probed, so nearly every run begins with a cold start. That
@@ -105,8 +125,10 @@ the probe and requires it to notice.
 
 **Three of the five are about access control, not uptime.** They can all fail
 while availability is 100%, which is why they have their own panel and why
-`KbAccessControlFailing` is the one page in this repository that fires on a
-single failed sample.
+`KbAccessControlFailing` is the one rule in this repository written to fire on
+a single failed sample. Written to: like every rule here it is unit tested and
+deployed nowhere, so today the panel is the only thing that would show it. See
+the note at the top of [`../reliability/README.md`](../reliability/README.md).
 
 ### It costs nothing to run
 

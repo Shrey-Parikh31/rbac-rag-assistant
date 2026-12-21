@@ -159,9 +159,15 @@ tests:
   # sample rate that never happens. A test can be green and still be about a
   # different system than the one in production.
   #
-  # 30m is still optimistic against the measured 3h, deliberately: if the rules
-  # hold at 30m they hold at 15m too, and promtool series at 3h intervals would
-  # need hundreds of points to cover a 6h window.
+  # The probe-window tests below now run at `interval: 3h`, the measured
+  # delivery rate, because their windows are 30h and a 30m series would need
+  # sixty points to cover one. This block stays at 30m because
+  # `KbAccessControlFailing` has a 6h window and a denser series is the harder
+  # case for it: more samples in the window, more chances to clear early.
+  #
+  # The general lesson, which this file learned the expensive way twice: a test
+  # interval is an assumption about production. Write the measured number, and
+  # re-measure it, because this one moved twice with nobody touching the code.
   - name: a probe that catches a leak pages immediately
     interval: 30m
     input_series:
@@ -213,56 +219,58 @@ tests:
   # start that outlasted the timeout. Hours of nothing is an outage. The alert
   # has to tell those apart, or it pages every time a container is slow to wake.
   - name: one failed health probe is not an outage
-    interval: 30m
+    interval: 3h
     input_series:
       - series: 'kb_probe_up{check="health"}'
-        values: '1 1 1 0 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1'
+        values: '1 1 1 0 1 1 1 1 1 1 1 1'
     alert_rule_test:
-      - { eval_time: 2h,  alertname: KbUnreachableFromOutside, exp_alerts: [] }
       - { eval_time: 9h,  alertname: KbUnreachableFromOutside, exp_alerts: [] }
+      - { eval_time: 33h, alertname: KbUnreachableFromOutside, exp_alerts: [] }
 
-  - name: a service unreachable from outside for six hours pages
-    interval: 30m
+  - name: a service unreachable from outside for 30h files a ticket
+    interval: 3h
     input_series:
       - series: 'kb_probe_up{check="health"}'
-        values: '1 1 1 1 0+0x30'
+        values: '1 1 1 1 0+0x12'
     alert_rule_test:
-      # Four hours in, still within the window that holds a success. Not yet.
-      - { eval_time: 4h, alertname: KbUnreachableFromOutside, exp_alerts: [] }
-      - eval_time: 8h
+      # 21h in, and the window still reaches back to a success at 9h. Not yet.
+      # This is the half of the rule that keeps it from firing on a cold start.
+      - { eval_time: 21h, alertname: KbUnreachableFromOutside, exp_alerts: [] }
+      - eval_time: 45h
         alertname: KbUnreachableFromOutside
         exp_alerts:
-          - exp_labels: { severity: page, check: health }
+          - exp_labels: { severity: ticket, check: health }
             exp_annotations:
-              summary: The service has not answered an external probe for six hours.
+              summary: Every external probe in the last 30h failed to reach the service.
               runbook: reliability/runbooks/kb-down.md
 
   # The dead man's switch. Everything above asks a question about samples that
   # exist; this one is the only rule that fires because they do not.
   - name: a probe that stops reporting is noticed
-    interval: 30m
+    interval: 3h
     input_series:
-      # Reports for three hours, then the workflow stops entirely.
+      # Reports three times, then the workflow stops entirely.
       - series: 'kb_probe_up{check="health"}'
-        values: '1+0x6'
+        values: '1+0x2'
     alert_rule_test:
-      # While it is reporting, and for six hours after its last sample, nothing.
-      - { eval_time: 3h, alertname: KbProbeStopped, exp_alerts: [] }
-      - { eval_time: 8h, alertname: KbProbeStopped, exp_alerts: [] }
-      # Past six hours of silence, a ticket. Note which alert does NOT fire
-      # here: KbUnreachableFromOutside stays quiet throughout, because with no
+      # While it is reporting, and for 30h after its last sample, nothing. That
+      # patience is deliberate and it is what the December measurement bought:
+      # at six hours this assertion was false 80% of the time in production.
+      - { eval_time: 21h, alertname: KbProbeStopped, exp_alerts: [] }
+      # Past 30h of silence, a ticket. Note which alert does NOT fire here:
+      # KbUnreachableFromOutside stays quiet throughout, because with no
       # samples at all its expression returns nothing rather than zero. That is
       # the whole reason this rule exists.
-      - eval_time: 10h
+      - eval_time: 39h
         alertname: KbProbeStopped
         exp_alerts:
           # absent_over_time keeps the matcher's labels, so the alert carries
           # check="health" and says which probe went quiet.
           - exp_labels: { severity: ticket, check: health }
             exp_annotations:
-              summary: No external probe has reported in six hours, so the outside checks are blind.
+              summary: No external probe has reported in 30h, so the outside checks are blind.
               runbook: reliability/runbooks/probe-stopped.md
-      - { eval_time: 10h, alertname: KbUnreachableFromOutside, exp_alerts: [] }
+      - { eval_time: 39h, alertname: KbUnreachableFromOutside, exp_alerts: [] }
 
   # ---------------------------------------------------------------- state
   # The breaker opening and closing inside a minute is it working: three slow

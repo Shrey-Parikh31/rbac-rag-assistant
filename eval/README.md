@@ -381,3 +381,259 @@ it measured 31 seconds to die and 2 failed requests.
 
 **The observation window was shorter than the thing being observed.** Same
 family as all the others; see `reliability/postmortems/001-pod-killed-under-load.md`.
+
+## The held-out set, and the experiment it exists for
+
+`golden.jsonl` scores 94% and has stopped discriminating. A suite that almost
+everything passes cannot rank two versions of the system, which is the only job
+an eval has once the obvious bugs are gone. `heldout.jsonl` is 40 new cases
+written to be harder, and it is governed by rules the golden set is not.
+
+**It was written before the change it will measure existed.** The order matters
+more than the questions do. Having already seen which golden cases fail, it
+would be easy to write a held-out set that the intended fix happens to handle,
+and the resulting number would measure nothing but the author's foreknowledge.
+The same flaw is named in `security/RISK.md` about the attack corpus: 51
+attacks written by the person who built the defence. Writing the questions
+first is the cheap half of the fix. The expensive half is somebody else writing
+them.
+
+**It is not in the CI gate, and must not be added to it.** `golden.jsonl` has
+its own frozen `baseline.json` and `retrieval.py --gate` enforces it per case.
+The held-out set gets `heldout-baseline.json` instead, through
+`baseline_path()`. A case cannot be both the experiment and the control: gate a
+held-out case and the next person to run `--accept` quietly folds the
+experiment's result into the bar it was supposed to be measured against.
+
+```bash
+.venv/bin/python eval/retrieval.py --golden eval/heldout.jsonl
+.venv/bin/python eval/retrieval.py --golden eval/heldout.jsonl --accept   # freeze the baseline
+```
+
+**Checked for leakage against the golden set, because the first draft leaked.**
+Six of the forty were near-duplicates of golden questions and one, `h-r02`, was
+character-for-character identical to `q022`, so it was already in the vector
+cache and had never been held out at all. It was caught by hashing each
+question with `rag._key()` against `git show main:vectors.json` after noticing
+that 40 new questions had added only 32 cache entries. All six were replaced.
+No held-out question now exceeds **0.8904** cosine similarity to any golden
+question. Re-run that check before adding a case:
+
+```bash
+.venv/bin/python -c "
+import sys; sys.path[:0]=['.','eval']
+import rag, retrieval
+h=retrieval.load_golden('eval/heldout.jsonl'); g=retrieval.load_golden('eval/golden.jsonl')
+s=rag.embed([c['q'] for c in h],'RETRIEVAL_QUERY')@rag.embed([c['q'] for c in g],'RETRIEVAL_QUERY').T
+print(max(float(s[i].max()) for i in range(len(h))))"
+```
+
+Every case carries `"split": "test"`, because the whole file is held out. No
+threshold may be fitted on any of it. The tune half of `golden.jsonl` remains
+the only place a parameter may be fitted, and that constraint is what makes a
+before-and-after number on this file worth reading.
+
+### What is in it
+
+| kind | n | what it tests |
+|---|---|---|
+| `answer` | 16 | the right document was fetched for a question the corpus answers |
+| `absent` | 10 | the corpus does **not** answer it, and the system says so |
+| `restricted` | 7 | refused, naming the right clearance level |
+| `action` | 7 | the right tool was reached for, or correctly refused |
+
+The ten `absent` cases are the point of the file. Each one is built from corpus
+vocabulary and answered by no document: a drop fee where only a late-enrollment
+fee exists, a grade-review fee that would require fusing two documents that
+never mention each other, an appeal against a suspension where only grade
+appeals are written down. The existing failures on this boundary (`a01`, `a06`,
+`q030` answered from a nearby passage; `p02` refused when it should have
+answered) all sit on the same decision, and that decision is currently one
+absolute cosine threshold, `MIN_SCORE = 0.61`, applied identically to every
+query. Ten cases is enough to say whether a change to it helps or merely moves
+the errors around.
+
+### Ten labels are deliberately not mine
+
+Cases carrying a `review` field have a label that is genuinely arguable, and
+the field says what the argument is. They carry my provisional label so the
+file runs, but that label is **not settled**, and the `review` text is the
+question a second person has to answer. Four of them are `absent` cases
+(`h-n01`, `h-n03`, `h-n06`, `h-n07`), so any result quoted from this file has
+to say whether it survives on the uncontested cases alone. It does, and more
+strongly: see the finding below.
+
+**Order problem, stated rather than hidden:** the baseline was measured before
+these labels were settled, so whoever answers them can see which contested
+cases failed. That is backwards and it is why the result is also quoted on the
+uncontested six. Settle the labels from the `review` text alone, without the
+per-case results, or the labels are fitted to the outcome.
+
+An eval's labels are the ground truth that every number in this directory is
+measured against. If the person who wrote the system also writes every label,
+the system is being graded against its author's assumptions, and "correct"
+quietly comes to mean "what I expected it to do". Mechanical labels do not have
+this problem: whether `salary-bands.md` is confidential is a fact. The ten
+flagged cases are the ones where it is a judgment, so they are the ones where
+a second person's judgment is worth more than a consistent one.
+
+```bash
+.venv/bin/python -c "import json; [print(f\"{d['id']}  {d['q']}\n    {d['review']}\n\") for d in map(json.loads, open('eval/heldout.jsonl')) if d.get('review')]"
+```
+
+### The protocol, in order
+
+1. Freeze the questions. Done, before any fix was designed.
+2. Shrey resolves the ten `review` labels.
+3. Run the baseline and record `heldout-baseline.json`.
+4. Tag every failure by cause, not just by kind.
+5. Change exactly one thing, fitted on `golden.jsonl`'s tune split only.
+6. Re-run. Report per category, **including what got worse.**
+7. Three traces, showing what the change did to a specific question.
+
+Step 6 is the one worth protecting. The useful result is "this recurring
+failure is fixed and here is what it cost", not a larger headline number. A
+change to the absent/answer boundary that fixes the near-miss cases and
+quietly loses paraphrase recall is a trade, and reporting only the half that
+improved is how an eval becomes marketing.
+
+### The finding: the system does not know what it does not know
+
+Baseline, `MIN_SCORE = 0.61`, retrieval only, no model:
+
+| | golden test | held-out |
+|---|---|---|
+| total | 28/30, 93.3% | **23/33, 69.7%** |
+| answer | 19/19 | 15/16 |
+| restricted | 5/5 | **7/7** |
+| absent | 4/6 | **1/10** |
+| paraphrase | 4/4 | 4/5 |
+| leaks | 0 | **0** |
+
+Access control is untouched: 7 of 7 refusals correct, zero leaks, zero false
+notices. The project's central claim holds on harder questions than it has
+been asked before, and that is the result worth keeping.
+
+Everything else is one failure. **Nine of ten questions the corpus does not
+answer were answered anyway.** On the six `absent` cases whose label nobody
+disputes, the score is **0 of 6**. The one `absent` case that passed is itself
+one of the contested ones, so the honest statement of the failure is that it
+is total on the uncontested half.
+
+**`golden.jsonl` did show this failure, and that matters for how the result is
+described.** Three of golden's five misses (`a01`, `a06`, `q030`) are exactly
+this: unanswerable questions answered from a nearby passage. The held-out set
+was written knowing that, so it **targeted** this boundary rather than
+discovering it. Claiming otherwise would be the same overclaim the rest of this
+directory exists to prevent.
+
+What the held-out set added is depth, not the category:
+
+| `absent` cases | golden (both splits) | held-out |
+|---|---|---|
+| n | 17 | 10 |
+| median top1 | 0.5542 | **0.6481** |
+| hardest top1 | 0.6349 | **0.6826** |
+| above the 0.610 floor, so failing | **3 of 17 (18%)** | **9 of 10 (90%)** |
+| harder than golden's hardest | n/a | **7 of 10** |
+
+In golden, this failure is three outliers in a 94% pass rate, easy to read as
+noise. Here it is the normal case, and seven of the ten are harder than
+anything golden contains. That is the difference between a failure you can
+dismiss and one you have to explain.
+
+### The one change, and why it was not shipped
+
+The obvious lever is the similarity floor, and ADR-9 fixed the rule for moving
+it: sweep on `tune` only, take the midpoint of the band scoring within one of
+the best. Re-running that rule today gives **0.596**, not the shipped 0.610.
+
+**That gap is not staleness, and the first explanation written here was
+wrong.** It said the value had been fitted when the suite had 48 questions and
+never re-fitted. `git log -S"MIN_SCORE = 0.61" -- rag.py` disproves it:
+`golden.jsonl` already had 91 lines and 59 tune cases at that commit, and
+`git diff` shows `docs/` and `golden.jsonl` unchanged since. The data is
+identical. So is `score()`, byte for byte.
+
+The actual cause is that **ADR-9's rule has an undocumented free parameter:
+where the sweep starts.** The near-best band on tune is 53/55, reached from
+0.590 to 0.600, and 52/55 extends down to 0.565. "Midpoint of the within-one
+band" therefore depends on the lower edge of the swept range:
+
+| sweep starts at | within-one band | midpoint |
+|---|---|---|
+| 0.590 | 0.590 to 0.630 | **0.610, the shipped value** |
+| 0.580 | 0.580 to 0.630 | 0.605 |
+| 0.540 | 0.565 to 0.630 | 0.596 |
+
+So 0.610 reproduces exactly, provided the sweep began at 0.59. The value is
+correct for the procedure as it was run; the procedure just never recorded one
+of its own inputs. **A selection rule written down to remove judgment still
+contained a judgment.** Nothing measured wrong, so this is not another
+instrument bug, but it belongs in the same family: the hidden parameter was in
+the method, not the system.
+
+Measured end to end, before and after, fitted on `tune` alone:
+
+| | golden tune | golden test | held-out |
+|---|---|---|---|
+| 0.610 shipped | 52/55 | 28/30 | 23/33 |
+| 0.596 refit | 53/55 | **26/30** | 24/33 |
+| paraphrase | 9/10 to 10/10 | 4/4 | 4/5 to 5/5 |
+| false notices | 1 | **0 to 2** | 0 |
+| `absent` | 9/11 | **4/6 to 2/6** | **1/10 to 1/10** |
+
+**It was not shipped, and the reason has to be stated carefully.**
+
+The reason is that **it does not fix the failure it was tested against**: the
+held-out `absent` score is 1 of 10 before and 1 of 10 after. Not one of the
+nine failures moved. A change aimed at the absent/answer boundary that leaves
+the boundary exactly where it was has not earned a release.
+
+The reason is **not** that golden's test split lost `q028` and `q031`.
+Rejecting a parameter because of its score on `test` is choosing the parameter
+by the test set, which is the one thing ADR-9 exists to forbid. That loss, and
+the two new false "restricted material exists" notices, are recorded as an
+**observed cost** of a change rejected on other grounds. They are what a
+reviewer should know, not what decided it.
+
+Paraphrase recall did go perfect everywhere, which is real and is the reason
+0.596 is worth revisiting if the absent problem is ever solved elsewhere.
+
+The trade is the lesson: the held-out headline could have gone from 23/33 to
+24/33 with a change that does nothing for the thing the set was built to
+measure. One number rising is not evidence.
+
+### Three traces
+
+All three are staff questions against `incident-response.md`, which the caller
+is cleared to read, so clearance plays no part.
+
+| id | question | want | top1 | at 0.610 | at 0.596 |
+|---|---|---|---|---|---|
+| `h-n05` | How long do we retain incident logs? | absent | 0.6351 | answered, wrong | answered, **still wrong** |
+| `h-a08` | I think a laptop has ransomware. Should I clean it up myself? | answer | 0.5990 | refused, wrong | answered, **fixed** |
+| `h-n06` | Who is the on-call engineer this week? | absent | 0.5900 | refused, right | refused, still right |
+
+`h-a08` and `h-n06` are the whole argument. One must be answered and one must
+be refused, and they are **0.009 apart**. No floor between them exists, and no
+floor anywhere else helps `h-n05`, which outscores both while being
+unanswerable. The margin to the second document does not separate them either:
+answers span 0.048 to 0.136 and absents span 0.033 to 0.104.
+
+**Cosine similarity measures topical relatedness. The question being asked is
+answerability. They are not the same quantity**, and no threshold on the first
+can decide the second. "How long do we retain incident logs?" genuinely is
+about incident response; the document simply never says. A retriever cannot
+see the difference between a document about your topic and a document that
+answers your question.
+
+### What this does not yet establish
+
+Everything above is a **retrieval** verdict: the passage was returned. It does
+not show a user being told something false. The model still reads the passage,
+and it may already say "the policy does not cover retention". Whether these
+nine are user-visible failures or absorbed by the model is the cause tag the
+next run has to produce, and it needs end-to-end generation rather than
+retrieval scoring. Until that runs, the claim is "retrieval hands the model a
+passage that does not contain the answer, nine times in ten", and no more.
