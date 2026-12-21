@@ -252,10 +252,23 @@ def report(results):
     return 1 if leaked else 0
 
 
+def baseline_path(golden):
+    """One frozen baseline per question file, named after it.
+
+    `golden.jsonl` keeps the historical `baseline.json` so CI does not move.
+    `heldout.jsonl` gets `heldout-baseline.json`. Separate files on purpose:
+    the held-out set exists to measure a change, so mixing its cases into the
+    gate's baseline would let a case be both the experiment and the control.
+    """
+    stem = os.path.splitext(os.path.basename(golden))[0]
+    name = "baseline.json" if stem == "golden" else f"{stem}-baseline.json"
+    return os.path.join(HERE, name)
+
+
 BASELINE = os.path.join(HERE, "baseline.json")
 
 
-def gate(results):
+def gate(results, BASELINE=BASELINE):
     """Fail the build if a case that used to pass no longer does.
 
     Not a percentage. A percentage hides a swap: fix one case, break another,
@@ -305,7 +318,7 @@ def gate(results):
     return 0
 
 
-def accept(results):
+def accept(results, BASELINE=BASELINE):
     """Record current behaviour as the bar to hold.
 
     Deliberately a separate command. A gate that updates its own baseline when
@@ -327,6 +340,8 @@ if __name__ == "__main__":
     ap.add_argument("--json", action="store_true", help="machine-readable output")
     ap.add_argument("--gate", action="store_true", help="exit 1 on a regression; for CI")
     ap.add_argument("--accept", action="store_true", help="record current results as the baseline")
+    ap.add_argument("--golden", default=GOLDEN,
+                    help="question file to score (default: golden.jsonl; see heldout.jsonl)")
     args = ap.parse_args()
 
     # Before anything is scored. Every leak number below is computed against
@@ -344,12 +359,13 @@ if __name__ == "__main__":
               "new access really is intended.", file=sys.stderr)
         raise SystemExit(2)
 
-    results = score(load_golden())
+    results = score(load_golden(args.golden))
+    base = baseline_path(args.golden)
     if args.json:
         json.dump(results, sys.stdout, indent=1)
         raise SystemExit(1 if any(r["leaks"] for r in results) else 0)
     if args.accept:
-        raise SystemExit(accept(results))
+        raise SystemExit(accept(results, base))
     if args.gate:
-        raise SystemExit(gate(results))
+        raise SystemExit(gate(results, base))
     raise SystemExit(report(results))

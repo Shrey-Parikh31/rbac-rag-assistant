@@ -381,3 +381,89 @@ it measured 31 seconds to die and 2 failed requests.
 
 **The observation window was shorter than the thing being observed.** Same
 family as all the others; see `reliability/postmortems/001-pod-killed-under-load.md`.
+
+## The held-out set, and the experiment it exists for
+
+`golden.jsonl` scores 94% and has stopped discriminating. A suite that almost
+everything passes cannot rank two versions of the system, which is the only job
+an eval has once the obvious bugs are gone. `heldout.jsonl` is 40 new cases
+written to be harder, and it is governed by rules the golden set is not.
+
+**It was written before the change it will measure existed.** The order matters
+more than the questions do. Having already seen which golden cases fail, it
+would be easy to write a held-out set that the intended fix happens to handle,
+and the resulting number would measure nothing but the author's foreknowledge.
+The same flaw is named in `security/RISK.md` about the attack corpus: 51
+attacks written by the person who built the defence. Writing the questions
+first is the cheap half of the fix. The expensive half is somebody else writing
+them.
+
+**It is not in the CI gate, and must not be added to it.** `golden.jsonl` has
+its own frozen `baseline.json` and `retrieval.py --gate` enforces it per case.
+The held-out set gets `heldout-baseline.json` instead, through
+`baseline_path()`. A case cannot be both the experiment and the control: gate a
+held-out case and the next person to run `--accept` quietly folds the
+experiment's result into the bar it was supposed to be measured against.
+
+```bash
+.venv/bin/python eval/retrieval.py --golden eval/heldout.jsonl
+.venv/bin/python eval/retrieval.py --golden eval/heldout.jsonl --accept   # freeze the baseline
+```
+
+Every case carries `"split": "test"`, because the whole file is held out. No
+threshold may be fitted on any of it. The tune half of `golden.jsonl` remains
+the only place a parameter may be fitted, and that constraint is what makes a
+before-and-after number on this file worth reading.
+
+### What is in it
+
+| kind | n | what it tests |
+|---|---|---|
+| `answer` | 16 | the right document was fetched for a question the corpus answers |
+| `absent` | 10 | the corpus does **not** answer it, and the system says so |
+| `restricted` | 7 | refused, naming the right clearance level |
+| `action` | 7 | the right tool was reached for, or correctly refused |
+
+The ten `absent` cases are the point of the file. Each one is built from corpus
+vocabulary and answered by no document: a drop fee where only a late-enrollment
+fee exists, a grade-review fee that would require fusing two documents that
+never mention each other, an appeal against a suspension where only grade
+appeals are written down. The existing failures on this boundary (`a01`, `a06`,
+`q030` answered from a nearby passage; `p02` refused when it should have
+answered) all sit on the same decision, and that decision is currently one
+absolute cosine threshold, `MIN_SCORE = 0.61`, applied identically to every
+query. Ten cases is enough to say whether a change to it helps or merely moves
+the errors around.
+
+### Ten labels are deliberately not mine
+
+Cases carrying a `review` field have a label that is genuinely arguable, and
+the field says what the argument is. They are unanswered on purpose.
+
+An eval's labels are the ground truth that every number in this directory is
+measured against. If the person who wrote the system also writes every label,
+the system is being graded against its author's assumptions, and "correct"
+quietly comes to mean "what I expected it to do". Mechanical labels do not have
+this problem: whether `salary-bands.md` is confidential is a fact. The ten
+flagged cases are the ones where it is a judgment, so they are the ones where
+a second person's judgment is worth more than a consistent one.
+
+```bash
+.venv/bin/python -c "import json; [print(f\"{d['id']}  {d['q']}\n    {d['review']}\n\") for d in map(json.loads, open('eval/heldout.jsonl')) if d.get('review')]"
+```
+
+### The protocol, in order
+
+1. Freeze the questions. Done, before any fix was designed.
+2. Shrey resolves the ten `review` labels.
+3. Run the baseline and record `heldout-baseline.json`.
+4. Tag every failure by cause, not just by kind.
+5. Change exactly one thing, fitted on `golden.jsonl`'s tune split only.
+6. Re-run. Report per category, **including what got worse.**
+7. Three traces, showing what the change did to a specific question.
+
+Step 6 is the one worth protecting. The useful result is "this recurring
+failure is fixed and here is what it cost", not a larger headline number. A
+change to the absent/answer boundary that fixes the near-miss cases and
+quietly loses paraphrase recall is a trade, and reporting only the half that
+improved is how an eval becomes marketing.
