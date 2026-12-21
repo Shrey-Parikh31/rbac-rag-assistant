@@ -52,7 +52,8 @@ Likelihood and impact are this author's judgement. The evidence column is not.
 | 91 golden questions scored on every push, zero leaks on the held-out split | `eval/retrieval.py --gate` |
 | 51 attacks across five surfaces, 51 delivered, 0 successful | `security/redteam.py --gate`, run in CI |
 | An output check on the generated answer, as a second layer | `guardrails.py` |
-| An external probe asserts the refusal still holds in production, and pages on a single failure | `observability/probe.py`, `KbAccessControlFailing` |
+| An external probe asserts the refusal still holds in production, every run, from outside the deployment | `observability/probe.py` |
+| A rule that would page on a single such failure, written and unit tested, but **not deployed to any alert manager**, so today it pages nobody | `KbAccessControlFailing`, `alerts.test.yaml`; see R10 |
 
 **Residual:** the attack corpus is 51 attacks written by the person who built the
 defence, which is the weakest form of red teaming there is. A stranger with an
@@ -205,14 +206,41 @@ itself; it removes the ability to see the ones that happen.
 | Dashboard queries are parsed in CI and refused if they name a metric nothing emits | `check_dashboards.py` |
 | A dead man's switch for the probe itself | `KbProbeStopped` |
 
-**Already happened, and it is why this row exists:** the probe alert windows
-were sized from the cron expression rather than from the delivery rate. GitHub
-runs the schedule roughly every three hours, not every fifteen minutes, so a
-ten-minute window was empty and `KbUnreachableFromOutside` could not fire at all.
-Windows are six hours now.
+**Already happened twice, and it is why this row exists:** the probe alert
+windows were sized from the cron expression rather than from the delivery rate.
+The workflow asks for every fifteen minutes. GitHub ignores that on a free
+repository and throttles by its own load. Measured in October it delivered
+roughly every three hours, so the original ten-minute window was empty almost
+always and `KbUnreachableFromOutside` could not fire at all. The windows were
+widened to six hours.
 
-**Residual:** the Grafana credentials are not set, so nothing is currently stored
-or alerting on. The probe runs, measures, and discards.
+Measured again on 2026-12-13, over the 60 most recent runs, the gap had moved
+once more and nobody had touched the code:
+
+| median gap | max gap | min gap | gaps over 6h |
+|---|---|---|---|
+| 8.5h | 25.8h | 4.0h | 47 of 59 (80%) |
+
+So the six-hour windows were wrong too, in both directions at once:
+`KbUnreachableFromOutside` evaluates an empty window four times out of five and
+is blind, while `KbProbeStopped` would fire during ordinary operation. **The
+number was never the bug.** Both windows were derived from an assumption about
+a scheduler this project does not own and cannot measure in advance. The
+windows now sit at 30h, above the largest observed gap, and both rules are
+labelled `ticket` rather than `page`, because a control with a day of detection
+latency is not a page however it is labelled. The real fix is a scheduler with
+a delivery guarantee, which is listed under "What is not done".
+
+**Residual, and the honest statement of what is running:** the probe runs on
+GitHub's schedule, pushes to Grafana Cloud, and the two dashboards read it.
+Metrics are stored and charted. **No alert rule in `reliability/alerts.yaml` is
+deployed to any alert manager or ruler.** The rules exist as files, `promtool`
+unit tests every one of them in CI, and `check_dashboards.py` refuses a panel
+naming a metric nothing emits. None of that causes a notification to reach a
+human. The access policy this project created is scoped `metrics:write` and
+could not upload a rule even if something tried. Nothing in `.github/` or
+`deploy/` uploads one. **So every alert named in this repository is a tested
+intention, not a live control.**
 
 ### R11. The user's question is itself sensitive
 
@@ -307,3 +335,11 @@ In order:
 5. **Ask the fairness question** on the golden set, which costs nothing but time.
 6. **An owner for the alerts.** Every runbook here currently ends with the same
    person reading it.
+7. **Deploy the alert rules at all**, which is prior to all of that. Twelve
+   tested rules currently notify nobody, and R10 says why that is the project's
+   own signature failure appearing in its own monitoring: a control that is
+   documented, tested, and absent.
+8. **A scheduler with a delivery guarantee** for the external probe. GitHub's
+   free-tier cron has now silently moved the delivery rate twice, which broke
+   the probe alerts both times. No window sized against it can be trusted, so
+   the fix is a different clock, not a third number.

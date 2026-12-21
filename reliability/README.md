@@ -56,6 +56,15 @@ reasoning is in [`alerts.yaml`](alerts.yaml); every claim made there is tested i
 [`alerts.test.yaml`](alerts.test.yaml), which CI runs with `promtool` on every
 push.
 
+> **None of these rules is deployed.** They are files in this repository, unit
+> tested on every push, and loaded into no alert manager or ruler anywhere.
+> Nothing in this table currently causes a notification to reach a human, and
+> the "page" and "ticket" column below says what each rule *is written to do*,
+> not what happens today. The Grafana Cloud credentials this project holds are
+> scoped `metrics:write`, which can push samples and cannot upload a rule.
+> Metrics are stored and the two dashboards read them; alerting is the step
+> that is not done. See R10 in [`../security/RISK.md`](../security/RISK.md).
+
 | Alert | Severity | Runbook |
 |---|---|---|
 | `KbDown` | page | [kb-down.md](runbooks/kb-down.md) |
@@ -63,7 +72,7 @@ push.
 | `KbLatencyBurn` | page / ticket | [latency-burn.md](runbooks/latency-burn.md) |
 | `KbIndexLooksBroken` | ticket | [index-broken.md](runbooks/index-broken.md) |
 | `KbAccessControlFailing` | page | [access-control-failing.md](runbooks/access-control-failing.md) |
-| `KbUnreachableFromOutside` | page | [kb-down.md](runbooks/kb-down.md) |
+| `KbUnreachableFromOutside` | ticket | [kb-down.md](runbooks/kb-down.md) |
 | `KbProbeStopped` | ticket | [probe-stopped.md](runbooks/probe-stopped.md) |
 | `KbBreakerOpen` | ticket | [breaker-open.md](runbooks/breaker-open.md) |
 | `KbRotationIncomplete` | ticket | [rotation-incomplete.md](runbooks/rotation-incomplete.md) |
@@ -85,15 +94,22 @@ closes an action item an experiment left open.
   enough traffic that it is not three unlucky questions at 4am
 - one failed access-control probe pages **immediately**, and keeps paging for
   ten minutes after it stops, because the disclosure still happened
-- one failed health probe does **not** page: on a platform that scales to zero
+- one failed health probe does **not** fire: on a platform that scales to zero
   that is a cold start, and an alert that fires on those gets muted within a week
 - a probe that stops reporting altogether files a ticket, **and the test asserts
   that `KbUnreachableFromOutside` stays silent in the same run**, because with no
   samples its expression returns nothing rather than zero. That silence is the
   reason the dead man's switch exists
-- the probe tests run at a 30-minute sample interval rather than one a minute,
-  because the earlier one-a-minute tests were proving these rules worked against
-  a delivery rate that never happens in production
+- the two probe-window tests run at a **three-hour** sample interval, the
+  measured delivery rate, against **30-hour** windows. Both numbers have now
+  been wrong twice. Sized from the cron (`*/15`) the window was ten minutes and
+  the alert could never fire; re-sized to six hours in October it was still
+  wrong by December, when the measured median gap had drifted to 8.5h with a
+  maximum of 25.8h and nobody had touched the code. The lesson is not the
+  number: it is that a window derived from a scheduler you do not own is an
+  assumption, and an assumption that moves silently. Both rules are `ticket`
+  rather than `page` for the same reason, because a 30-hour window cannot
+  honestly promise anyone a fast response
 - one pod taking 100% of traffic files a ticket, while `KbAvailabilityBurn` and
   `KbDown` stay silent in the same test, which is the point of it existing
 - a rotation that converges across pods in under a minute files nothing; one pod

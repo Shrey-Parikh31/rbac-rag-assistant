@@ -9,7 +9,7 @@ Other projects: [tool-picker (Claude Code plugin)](https://github.com/Shrey-Pari
 [drivescore-cloud](https://github.com/Shrey-Parikh31/drivescore-cloud) ·
 [highschool-rag-chatbot](https://github.com/Shrey-Parikh31/highschool-rag-chatbot)
 
-An internal knowledge assistant and reference **Model Context Protocol (MCP)** server (`mcp_server.py`) for a university: staff and students ask questions in plain language, and get answers grounded in policy documents they are cleared to read. Retrieval-augmented, tool-calling, role-aware, and exposed over MCP so any client (including Claude Desktop and Claude Code) can use the same tools under the same rules—indexed on community MCP registries including **Glama.ai** and **LobeHub**.
+An internal knowledge assistant and reference **Model Context Protocol (MCP)** server (`mcp_server.py`) for a university: staff and students ask questions in plain language, and get answers grounded in policy documents they are cleared to read. Retrieval-augmented, tool-calling, role-aware, and exposed over MCP so any client (including Claude Desktop and Claude Code) can use the same tools under the same rules. Indexed on community MCP registries including **Glama.ai** and **LobeHub**.
 
 Unlike standard RAG templates that rely on prompt instructions or allow the model to pass its own role parameter inside tool calls, role identity here is bound out-of-band at the process/transport boundary (`KB_ROLE` / `KB_TOKENS`) and filtered on the candidate set before ranking.
 
@@ -42,8 +42,23 @@ is the whole setup, and the bill for this is $0.00.
 
 ## Run it
 
-Python 3.13. Note that `python` on this machine resolves to the msys2 build,
-which has none of these packages, so call the venv interpreter directly.
+**Python 3.12 or newer.** `google-genai` publishes no wheel for 3.9, which is
+what macOS ships, so a system `python3` is not enough. CI runs 3.12. Call the
+venv interpreter directly rather than activating, so the commands below work
+the same from any shell.
+
+macOS or Linux:
+
+```bash
+python3.12 -m venv .venv && .venv/bin/pip install -r requirements.txt
+```
+
+```bash
+.venv/bin/python test_rag.py && .venv/bin/python test_tools.py
+```
+
+Windows, where `python` resolves to the msys2 build that has none of these
+packages:
 
 ```powershell
 py -3.13 -m venv .venv
@@ -218,8 +233,11 @@ container to boot, which the server's own histogram never sees.
 
 **Three of the probe's five checks are about access control, not uptime**, and
 they can all fail while availability is 100%. `KbAccessControlFailing` is the
-only alert here that pages on a single failed sample, because there is no rate
-of showing a student a confidential document that would be acceptable.
+only rule here written to fire on a single failed sample, because there is no
+rate of showing a student a confidential document that would be acceptable.
+Written to, and not yet doing so: **no alert rule in this repository is
+deployed to an alert manager.** They are unit tested on every push and they
+notify nobody. See R10 in [`security/RISK.md`](security/RISK.md).
 
 It costs nothing to run: every question the probe asks is already in the vector
 cache, so no check reaches the embedding provider.

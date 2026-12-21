@@ -6,3 +6,6 @@ eval/runs/
 
 # Personal study notes, deliberately not published.
 STUDY-GUIDE.md
+
+# A Windows-path folder the claude-mem plugin creates when run on macOS.
+C:\\*
