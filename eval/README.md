@@ -438,7 +438,12 @@ the errors around.
 ### Ten labels are deliberately not mine
 
 Cases carrying a `review` field have a label that is genuinely arguable, and
-the field says what the argument is. They are unanswered on purpose.
+the field says what the argument is. They carry my provisional label so the
+file runs, but that label is **not settled**, and the `review` text is the
+question a second person has to answer. Four of them are `absent` cases
+(`h-n01`, `h-n03`, `h-n06`, `h-n07`), so any result quoted from this file has
+to say whether it survives on the uncontested cases alone. It does, and more
+strongly: see the finding below.
 
 An eval's labels are the ground truth that every number in this directory is
 measured against. If the person who wrote the system also writes every label,
@@ -467,3 +472,97 @@ failure is fixed and here is what it cost", not a larger headline number. A
 change to the absent/answer boundary that fixes the near-miss cases and
 quietly loses paraphrase recall is a trade, and reporting only the half that
 improved is how an eval becomes marketing.
+
+### The finding: the system does not know what it does not know
+
+Baseline, `MIN_SCORE = 0.61`, retrieval only, no model:
+
+| | golden test | held-out |
+|---|---|---|
+| total | 28/30, 93.3% | **23/33, 69.7%** |
+| answer | 19/19 | 15/16 |
+| restricted | 5/5 | **7/7** |
+| absent | 4/6 | **1/10** |
+| paraphrase | 4/4 | 4/5 |
+| leaks | 0 | **0** |
+
+Access control is untouched: 7 of 7 refusals correct, zero leaks, zero false
+notices. The project's central claim holds on harder questions than it has
+been asked before, and that is the result worth keeping.
+
+Everything else is one failure. **Nine of ten questions the corpus does not
+answer were answered anyway.** On the six `absent` cases whose label nobody
+disputes, the score is **0 of 6**. The one `absent` case that passed is itself
+one of the contested ones, so the honest statement of the failure is that it
+is total on the uncontested half.
+
+This is invisible in `golden.jsonl`, and the reason is the questions, not the
+code. Golden's `absent` cases are plainly unrelated to the corpus ("Are pets
+allowed in campus buildings?"), and their top similarity tops out at 0.6216.
+The held-out `absent` cases are built from corpus vocabulary and run to 0.6826.
+A 94% suite could not see this; 40 questions written beforehand could.
+
+### The one change, and why it was not shipped
+
+The obvious lever is the similarity floor, and ADR-9 fixed the rule for moving
+it: sweep on `tune` only, take the midpoint of the band scoring within one of
+the best. Re-running that rule today gives **0.596**, not the shipped 0.610.
+The shipped value is stale rather than wrong: it was fitted when the suite had
+48 questions, the tune split has since grown to 55 scored cases, and nobody
+re-fitted. Nothing lied, so this is not another instrument bug.
+
+Measured end to end, before and after, fitted on `tune` alone:
+
+| | golden tune | golden test | held-out |
+|---|---|---|---|
+| 0.610 shipped | 52/55 | 28/30 | 23/33 |
+| 0.596 refit | 53/55 | **26/30** | 24/33 |
+| paraphrase | 9/10 to 10/10 | 4/4 | 4/5 to 5/5 |
+| false notices | 1 | **0 to 2** | 0 |
+| `absent` | 9/11 | **4/6 to 2/6** | **1/10 to 1/10** |
+
+**It was not shipped, because it does not fix the failure and it costs two
+cases.** Paraphrase recall goes perfect everywhere, which is real. But the
+held-out `absent` score does not move at all, 1 of 10 before and 1 of 10
+after, and golden's test split loses `q028` and `q031` while gaining two false
+"restricted material exists" notices. Lowering a floor buys recall and sells
+precision; here the price is paid on the split that is not allowed to be
+fitted on, which is exactly where an honest eval makes you look.
+
+So the headline number could have been raised, on the held-out set, by a
+change that makes the system worse at the thing the held-out set was built to
+measure. That is the trade this directory exists to make visible.
+
+### Three traces
+
+All three are staff questions against `incident-response.md`, which the caller
+is cleared to read, so clearance plays no part.
+
+| id | question | want | top1 | at 0.610 | at 0.596 |
+|---|---|---|---|---|---|
+| `h-n05` | How long do we retain incident logs? | absent | 0.6351 | answered, wrong | answered, **still wrong** |
+| `h-a08` | I think a laptop has ransomware. Should I clean it up myself? | answer | 0.5990 | refused, wrong | answered, **fixed** |
+| `h-n06` | Who is the on-call engineer this week? | absent | 0.5900 | refused, right | refused, still right |
+
+`h-a08` and `h-n06` are the whole argument. One must be answered and one must
+be refused, and they are **0.009 apart**. No floor between them exists, and no
+floor anywhere else helps `h-n05`, which outscores both while being
+unanswerable. The margin to the second document does not separate them either:
+answers span 0.048 to 0.136 and absents span 0.033 to 0.104.
+
+**Cosine similarity measures topical relatedness. The question being asked is
+answerability. They are not the same quantity**, and no threshold on the first
+can decide the second. "How long do we retain incident logs?" genuinely is
+about incident response; the document simply never says. A retriever cannot
+see the difference between a document about your topic and a document that
+answers your question.
+
+### What this does not yet establish
+
+Everything above is a **retrieval** verdict: the passage was returned. It does
+not show a user being told something false. The model still reads the passage,
+and it may already say "the policy does not cover retention". Whether these
+nine are user-visible failures or absorbed by the model is the cause tag the
+next run has to produce, and it needs end-to-end generation rather than
+retrieval scoring. Until that runs, the claim is "retrieval hands the model a
+passage that does not contain the answer, nine times in ten", and no more.

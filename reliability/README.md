@@ -92,8 +92,10 @@ closes an action item an experiment left open.
 - a dead service pages even though it never recorded a single error
 - an index returning "no match" to 90% of searches is noticed, but only with
   enough traffic that it is not three unlucky questions at 4am
-- one failed access-control probe pages **immediately**, and keeps paging for
-  ten minutes after it stops, because the disclosure still happened
+- one failed access-control probe fires **immediately**, and is still firing six
+  hours after the failure stops, with every probe since reporting fine, because
+  the disclosure still happened. It clears by eight hours, since an alert that
+  never clears is one somebody silences
 - one failed health probe does **not** fire: on a platform that scales to zero
   that is a cold start, and an alert that fires on those gets muted within a week
 - a probe that stops reporting altogether files a ticket, **and the test asserts
