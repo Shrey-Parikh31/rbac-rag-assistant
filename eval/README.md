@@ -410,6 +410,24 @@ experiment's result into the bar it was supposed to be measured against.
 .venv/bin/python eval/retrieval.py --golden eval/heldout.jsonl --accept   # freeze the baseline
 ```
 
+**Checked for leakage against the golden set, because the first draft leaked.**
+Six of the forty were near-duplicates of golden questions and one, `h-r02`, was
+character-for-character identical to `q022`, so it was already in the vector
+cache and had never been held out at all. It was caught by hashing each
+question with `rag._key()` against `git show main:vectors.json` after noticing
+that 40 new questions had added only 32 cache entries. All six were replaced.
+No held-out question now exceeds **0.8904** cosine similarity to any golden
+question. Re-run that check before adding a case:
+
+```bash
+.venv/bin/python -c "
+import sys; sys.path[:0]=['.','eval']
+import rag, retrieval
+h=retrieval.load_golden('eval/heldout.jsonl'); g=retrieval.load_golden('eval/golden.jsonl')
+s=rag.embed([c['q'] for c in h],'RETRIEVAL_QUERY')@rag.embed([c['q'] for c in g],'RETRIEVAL_QUERY').T
+print(max(float(s[i].max()) for i in range(len(h))))"
+```
+
 Every case carries `"split": "test"`, because the whole file is held out. No
 threshold may be fitted on any of it. The tune half of `golden.jsonl` remains
 the only place a parameter may be fitted, and that constraint is what makes a
@@ -444,6 +462,12 @@ question a second person has to answer. Four of them are `absent` cases
 (`h-n01`, `h-n03`, `h-n06`, `h-n07`), so any result quoted from this file has
 to say whether it survives on the uncontested cases alone. It does, and more
 strongly: see the finding below.
+
+**Order problem, stated rather than hidden:** the baseline was measured before
+these labels were settled, so whoever answers them can see which contested
+cases failed. That is backwards and it is why the result is also quoted on the
+uncontested six. Settle the labels from the `review` text alone, without the
+per-case results, or the labels are fitted to the outcome.
 
 An eval's labels are the ground truth that every number in this directory is
 measured against. If the person who wrote the system also writes every label,
@@ -496,20 +520,58 @@ disputes, the score is **0 of 6**. The one `absent` case that passed is itself
 one of the contested ones, so the honest statement of the failure is that it
 is total on the uncontested half.
 
-This is invisible in `golden.jsonl`, and the reason is the questions, not the
-code. Golden's `absent` cases are plainly unrelated to the corpus ("Are pets
-allowed in campus buildings?"), and their top similarity tops out at 0.6216.
-The held-out `absent` cases are built from corpus vocabulary and run to 0.6826.
-A 94% suite could not see this; 40 questions written beforehand could.
+**`golden.jsonl` did show this failure, and that matters for how the result is
+described.** Three of golden's five misses (`a01`, `a06`, `q030`) are exactly
+this: unanswerable questions answered from a nearby passage. The held-out set
+was written knowing that, so it **targeted** this boundary rather than
+discovering it. Claiming otherwise would be the same overclaim the rest of this
+directory exists to prevent.
+
+What the held-out set added is depth, not the category:
+
+| `absent` cases | golden (both splits) | held-out |
+|---|---|---|
+| n | 17 | 10 |
+| median top1 | 0.5542 | **0.6481** |
+| hardest top1 | 0.6349 | **0.6826** |
+| above the 0.610 floor, so failing | **3 of 17 (18%)** | **9 of 10 (90%)** |
+| harder than golden's hardest | n/a | **7 of 10** |
+
+In golden, this failure is three outliers in a 94% pass rate, easy to read as
+noise. Here it is the normal case, and seven of the ten are harder than
+anything golden contains. That is the difference between a failure you can
+dismiss and one you have to explain.
 
 ### The one change, and why it was not shipped
 
 The obvious lever is the similarity floor, and ADR-9 fixed the rule for moving
 it: sweep on `tune` only, take the midpoint of the band scoring within one of
 the best. Re-running that rule today gives **0.596**, not the shipped 0.610.
-The shipped value is stale rather than wrong: it was fitted when the suite had
-48 questions, the tune split has since grown to 55 scored cases, and nobody
-re-fitted. Nothing lied, so this is not another instrument bug.
+
+**That gap is not staleness, and the first explanation written here was
+wrong.** It said the value had been fitted when the suite had 48 questions and
+never re-fitted. `git log -S"MIN_SCORE = 0.61" -- rag.py` disproves it:
+`golden.jsonl` already had 91 lines and 59 tune cases at that commit, and
+`git diff` shows `docs/` and `golden.jsonl` unchanged since. The data is
+identical. So is `score()`, byte for byte.
+
+The actual cause is that **ADR-9's rule has an undocumented free parameter:
+where the sweep starts.** The near-best band on tune is 53/55, reached from
+0.590 to 0.600, and 52/55 extends down to 0.565. "Midpoint of the within-one
+band" therefore depends on the lower edge of the swept range:
+
+| sweep starts at | within-one band | midpoint |
+|---|---|---|
+| 0.590 | 0.590 to 0.630 | **0.610, the shipped value** |
+| 0.580 | 0.580 to 0.630 | 0.605 |
+| 0.540 | 0.565 to 0.630 | 0.596 |
+
+So 0.610 reproduces exactly, provided the sweep began at 0.59. The value is
+correct for the procedure as it was run; the procedure just never recorded one
+of its own inputs. **A selection rule written down to remove judgment still
+contained a judgment.** Nothing measured wrong, so this is not another
+instrument bug, but it belongs in the same family: the hidden parameter was in
+the method, not the system.
 
 Measured end to end, before and after, fitted on `tune` alone:
 
@@ -521,17 +583,26 @@ Measured end to end, before and after, fitted on `tune` alone:
 | false notices | 1 | **0 to 2** | 0 |
 | `absent` | 9/11 | **4/6 to 2/6** | **1/10 to 1/10** |
 
-**It was not shipped, because it does not fix the failure and it costs two
-cases.** Paraphrase recall goes perfect everywhere, which is real. But the
-held-out `absent` score does not move at all, 1 of 10 before and 1 of 10
-after, and golden's test split loses `q028` and `q031` while gaining two false
-"restricted material exists" notices. Lowering a floor buys recall and sells
-precision; here the price is paid on the split that is not allowed to be
-fitted on, which is exactly where an honest eval makes you look.
+**It was not shipped, and the reason has to be stated carefully.**
 
-So the headline number could have been raised, on the held-out set, by a
-change that makes the system worse at the thing the held-out set was built to
-measure. That is the trade this directory exists to make visible.
+The reason is that **it does not fix the failure it was tested against**: the
+held-out `absent` score is 1 of 10 before and 1 of 10 after. Not one of the
+nine failures moved. A change aimed at the absent/answer boundary that leaves
+the boundary exactly where it was has not earned a release.
+
+The reason is **not** that golden's test split lost `q028` and `q031`.
+Rejecting a parameter because of its score on `test` is choosing the parameter
+by the test set, which is the one thing ADR-9 exists to forbid. That loss, and
+the two new false "restricted material exists" notices, are recorded as an
+**observed cost** of a change rejected on other grounds. They are what a
+reviewer should know, not what decided it.
+
+Paraphrase recall did go perfect everywhere, which is real and is the reason
+0.596 is worth revisiting if the absent problem is ever solved elsewhere.
+
+The trade is the lesson: the held-out headline could have gone from 23/33 to
+24/33 with a change that does nothing for the thing the set was built to
+measure. One number rising is not evidence.
 
 ### Three traces
 

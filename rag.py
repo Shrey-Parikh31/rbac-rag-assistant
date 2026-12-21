@@ -70,8 +70,26 @@ EMBED_DIM = 768
 # the midpoint of the near-best band survives one noisy question. Here the band
 # is 0.59 to 0.63, so 0.61.
 #
-# tune 94.5%, held-out test 90.0%. The 4.5 point gap is the honest cost of
-# having written both the documents and the tune questions.
+# Golden set: tune 94.5%, test 93.3% (test is the honest number; "held-out"
+# below now means eval/heldout.jsonl, a different file).
+#
+# 2026-12-21. Two things learned by re-running that rule, both worth knowing
+# before touching this number.
+#
+# 1. The rule has an undocumented input: where the sweep starts. The tune
+#    within-one band is 0.590-0.630 if you sweep from 0.59, and 0.565-0.630 if
+#    you sweep from 0.54, giving 0.610 or 0.596. 0.610 is correct for the
+#    procedure as run; the procedure just never recorded that bound. Record it
+#    if you re-fit. (The data is unchanged: golden.jsonl and docs/ are
+#    byte-identical to the commit that set this, and score() is too.)
+#
+# 2. Moving this number cannot fix the failure you probably came here to fix.
+#    On eval/heldout.jsonl the system answers 9 of 10 questions the corpus does
+#    not cover, and 0.596 fixes exactly none of them. h-a08 must be answered at
+#    0.5990 and h-n06 must be refused at 0.5900: no floor separates them, and
+#    h-n05 is unanswerable at 0.6351, above both. Cosine similarity measures
+#    topical relatedness; the question is answerability. Different quantities.
+#    See eval/README.md, "The finding".
 MIN_SCORE = 0.61
 
 # Who may see what. A request carries a role; a chunk carries a role. The
