@@ -9,3 +9,7 @@ STUDY-GUIDE.md
 
 # A Windows-path folder the claude-mem plugin creates when run on macOS.
 C:\\*
+
+# Local working note: the ten held-out labels awaiting Shrey. Generated from
+# the review fields in eval/heldout.jsonl, which is the committed source.
+eval/LABELS-TODO.md
